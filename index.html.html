@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Sham Chat Pro</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-auth.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+    <style>
+        :root { --primary: #075e54; --danger: #d9534f; --bg: #f0f2f5; --text: #333; }
+        .dark-mode { --primary: #128c7e; --bg: #121212; --text: #ffffff; }
+        body { font-family: sans-serif; margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; transition: 0.3s; }
+        .screen { display: none; height: 100%; flex-direction: column; }
+        .active { display: flex; }
+        header { background: var(--primary); color: white; padding: 15px; display: flex; justify-content: space-between; align-items: center; }
+        input { width: 100%; padding: 12px; margin: 5px 0; border-radius: 8px; border: 1px solid #ccc; box-sizing: border-box; }
+        button { padding: 10px; border: none; border-radius: 8px; background: var(--primary); color: white; cursor: pointer; }
+        #messages { flex: 1; overflow-y: auto; padding: 10px; background: #e5ddd5; }
+        .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 1000; justify-content: center; align-items: center; backdrop-filter: blur(3px); }
+        .modal-content { background: white; color: #333; padding: 25px; border-radius: 15px; width: 90%; max-width: 400px; max-height: 80vh; overflow-y: auto; box-shadow: 0 10px 25px rgba(0,0,0,0.2); }
+        .msg { padding: 8px 12px; border-radius: 12px; margin: 5px; max-width: 70%; font-size: 14px; color: #000; position: relative; }
+        .my-msg { background: #dcf8c6; align-self: flex-end; margin-right: auto; }
+        .other-msg { background: white; }
+        .time-text { font-size: 9px; color: #777; margin-top: 3px; display: block; }
+        #toast { visibility: hidden; min-width: 250px; background-color: #333; color: #fff; text-align: center; border-radius: 25px; padding: 15px; position: fixed; z-index: 2000; left: 50%; bottom: 30px; transform: translateX(-50%); }
+        #toast.show { visibility: visible; animation: fadein 0.5s, fadeout 0.5s 2.5s; }
+        @keyframes fadein { from {bottom: 0; opacity: 0;} to {bottom: 30px; opacity: 1;} }
+        @keyframes fadeout { from {bottom: 30px; opacity: 1;} to {bottom: 0; opacity: 0;} }
+    </style>
+</head>
+<body>
+
+<div id="toast"></div>
+
+<div id="modal" class="modal">
+    <div class="modal-content" id="modal-content">
+        <div id="modal-body"></div>
+        <div id="modal-actions" style="margin-top:15px; display:flex; gap:10px;"></div>
+    </div>
+</div>
+
+<div id="auth-screen" class="screen active" style="padding: 20px; justify-content: center;">
+    <h2>Sham Chat Pro</h2>
+    <input id="email" placeholder="البريد الإلكتروني">
+    <input id="pass" type="password" placeholder="كلمة المرور">
+    <button onclick="login()" style="width:100%;">دخول</button>
+    <button onclick="signup()" style="background:#555; margin-top:10px; width:100%;">إنشاء حساب</button>
+    <button onclick="showResetModal()" style="background:none; color:var(--primary); margin-top:10px; width:100%; text-decoration:underline;">نسيت كلمة السر؟</button>
+</div>
+
+<div id="main-screen" class="screen">
+    <header>
+        <span id="back-btn" onclick="closeChat()" style="display:none; cursor:pointer; font-size:20px;">⬅️</span>
+        <span id="chat-title">Sham Chat Pro</span>
+        <div>
+            <span onclick="showFriendsModal()" style="cursor:pointer; margin-left:15px;">👥</span>
+            <span onclick="showSettings()" style="cursor:pointer; font-size:20px;">⚙️</span>
+        </div>
+    </header>
+    <div id="messages"></div>
+    <div style="padding:10px; display:flex;">
+        <input id="txt" placeholder="رسالة..." style="flex:1;">
+        <button onclick="sendAlert()" style="background:#f39c12; margin:0 5px;">🔔</button>
+        <button onclick="send()" style="width: 80px;">إرسال</button>
+    </div>
+</div>
+
+<script>
+    const firebaseConfig = { apiKey: "AIzaSyAX0PdQhm7IVQv8YxRpYsYGcS9bF_a938U", authDomain: "sham-chat-56359.firebaseapp.com", databaseURL: "https://sham-chat-56359-default-rtdb.firebaseio.com", projectId: "sham-chat-56359", storageBucket: "sham-chat-56359.firebasestorage.app", messagingSenderId: "511598592116", appId: "1:511598592116:web:4d2891bf387c310ebc1121" };
+    firebase.initializeApp(firebaseConfig);
+    const auth = firebase.auth(), db = firebase.database();
+    let currentChatRef = null;
+
+    function showToast(text) { let t = document.getElementById("toast"); t.innerText = text; t.className = "show"; setTimeout(() => { t.className = t.className.replace("show", ""); }, 3000); }
+    function showModal(content, actions = `<button onclick="closeModal()" style="width:100%; background:#777;">إغلاق</button>`) { document.getElementById('modal-body').innerHTML = content; document.getElementById('modal-actions').innerHTML = actions; document.getElementById('modal').style.display = 'flex'; }
+    function closeModal() { document.getElementById('modal').style.display = 'none'; }
+
+    // وظيفة استعادة كلمة السر
+    function showResetModal() {
+        showModal(`<h3>استعادة كلمة السر</h3><input id="resetEmail" placeholder="أدخل بريدك الإلكتروني...">`, 
+        `<button onclick="closeModal()">إلغاء</button><button onclick="resetPassword()" style="background:var(--primary);">إرسال الرابط</button>`);
+    }
+
+    function resetPassword() {
+        let email = document.getElementById('resetEmail').value;
+        auth.sendPasswordResetEmail(email).then(() => {
+            showToast("تم إرسال رابط إعادة التعيين لبريدك!");
+            closeModal();
+        }).catch(e => showToast(e.message));
+    }
+
+    function updateStatus(uid) {
+        let userStatusRef = db.ref('users/' + uid + '/status');
+        db.ref('.info/connected').on('value', snapshot => {
+            if (snapshot.val() === false) return;
+            userStatusRef.onDisconnect().set(firebase.database.ServerValue.TIMESTAMP).then(() => { userStatusRef.set("متصل الآن"); });
+        });
+    }
+
+    auth.onAuthStateChanged(u => {
+        if(u) {
+            document.getElementById('auth-screen').className = 'screen';
+            document.getElementById('main-screen').className = 'screen active';
+            updateStatus(u.uid);
+        }
+    });
+
+    function loadFriends() {
+        const list = document.getElementById('friends-list');
+        list.innerHTML = "";
+        db.ref('users/'+auth.currentUser.uid+'/friends').on('child_added', s => {
+            db.ref('users/'+s.key).once('value', u => {
+                if(!u.exists()) return;
+                let val = u.val();
+                let status = val.status;
+                let displayStatus = (status === "متصل الآن") ? "متصل الآن ✅" : (typeof status === 'number' ? "آخر ظهور: " + new Date(status).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : "غير متصل");
+                
+                let div = document.createElement('div');
+                div.style.cssText = "border-bottom:1px solid #eee; padding:10px 0; display:flex; justify-content:space-between; align-items:center;";
+                div.innerHTML = `
+                    <div style="text-align:right;">
+                        <div style="font-weight:bold;">${val.email}</div>
+                        <div style="font-size:10px; color:gray;">${displayStatus}</div>
+                    </div>
+                    <div>
+                        <button onclick="startChat('${s.key}', '${val.email}'); closeModal();" style="background:var(--primary); padding:5px 10px; margin-left:5px;">دردشة</button>
+                        <button onclick="removeFriend('${s.key}')" style="background:var(--danger); padding:5px 10px;">حذف</button>
+                    </div>
+                `;
+                list.appendChild(div);
+            });
+        });
+    }
+
+    function removeFriend(friendId) {
+        showModal("هل أنت متأكد من إلغاء الصداقة؟", `
+            <button onclick="closeModal()">إلغاء</button>
+            <button onclick="executeRemove('${friendId}')" style="background:var(--danger);">تأكيد الحذف</button>
+        `);
+    }
+
+    function executeRemove(friendId) {
+        db.ref('users/' + auth.currentUser.uid + '/friends/' + friendId).remove();
+        db.ref('users/' + friendId + '/friends/' + auth.currentUser.uid).remove();
+        closeModal();
+        showToast("تم إلغاء الصداقة بنجاح");
+        loadFriends();
+    }
+
+    function startChat(fid, fEmail) {
+        document.getElementById('back-btn').style.display = 'block';
+        document.getElementById('chat-title').innerText = fEmail;
+        if(currentChatRef) currentChatRef.off();
+        let ids = [auth.currentUser.uid, fid].sort();
+        currentChatRef = db.ref('chats/'+ids[0]+'_'+ids[1]);
+        document.getElementById('messages').innerHTML = '';
+        currentChatRef.on('child_added', s => {
+            let msg = s.val();
+            let time = msg.time ? new Date(msg.time).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}) : "";
+            document.getElementById('messages').innerHTML += `<div class="msg ${msg.sender==auth.currentUser.uid?'my-msg':'other-msg'}">${msg.text}<span class="time-text">${time}</span></div>`;
+            document.getElementById('messages').scrollTop = document.getElementById('messages').scrollHeight;
+        });
+    }
+
+    function closeChat() {
+        if(currentChatRef) currentChatRef.off();
+        currentChatRef = null;
+        document.getElementById('messages').innerHTML = '';
+        document.getElementById('chat-title').innerText = 'Sham Chat Pro';
+        document.getElementById('back-btn').style.display = 'none';
+    }
+
+    function sendRequest() { 
+        let email = document.getElementById('fEmail').value; 
+        db.ref('users').orderByChild('email').equalTo(email).once('value', s => { 
+            if(s.exists()) { 
+                let fid = Object.keys(s.val())[0]; 
+                db.ref('users/'+fid+'/requests/'+auth.currentUser.uid).set(auth.currentUser.email); 
+                showToast("تم إرسال الطلب!"); 
+            } else { showToast("المستخدم غير موجود"); } 
+        }); 
+    }
+
+    function send() { if(!currentChatRef) return showToast("اختر صديق أولاً!"); currentChatRef.push({text: document.getElementById('txt').value, sender: auth.currentUser.uid, time: firebase.database.ServerValue.TIMESTAMP}); document.getElementById('txt').value = ''; }
+    function sendAlert() { if(!currentChatRef) return showToast("اختر صديق أولاً!"); currentChatRef.push({text: "🔔 تنبيه!", sender: auth.currentUser.uid, time: firebase.database.ServerValue.TIMESTAMP}); }
+    
+    function showSettings() { 
+        showModal(`
+            <h3>الإعدادات</h3>
+            <button style="width:100%; margin-bottom:10px;" onclick="toggleTheme()">تبديل الوضع الليلي</button>
+            <button style="width:100%; background:var(--danger); margin-bottom:20px;" onclick="confirmLogout()">تسجيل الخروج</button>
+            <div style="text-align:center; border-top:1px solid #ccc; padding-top:10px; font-size:13px;">
+                <p>
+v1,0تصميم وتطوير: <b>المهندس محمد محمد</b></p>
+                <p>almobda5544@gmail.com</p>
+            </div>
+        `); 
+    }
+
+    function toggleTheme() { document.body.classList.toggle('dark-mode'); }
+    function performLogout() { db.ref('users/'+auth.currentUser.uid+'/status').set(firebase.database.ServerValue.TIMESTAMP); auth.signOut().then(()=>location.reload()); }
+    function confirmLogout() { showModal("هل أنت متأكد؟", `<button onclick="closeModal()">إلغاء</button><button onclick="performLogout()" style="background:var(--danger)">خروج</button>`); }
+    function showFriendsModal() { showModal(`<h3>قائمة الأصدقاء</h3><input id="fEmail" placeholder="إيميل الصديق..."><button onclick="sendRequest()" style="width:100%;">إرسال طلب</button><div id="friends-list" style="margin-top:15px;"></div>`); loadFriends(); }
+    function login() { auth.signInWithEmailAndPassword(document.getElementById('email').value, document.getElementById('pass').value).catch(e=>showToast(e.message)); }
+    function signup() { auth.createUserWithEmailAndPassword(document.getElementById('email').value, document.getElementById('pass').value).then(()=>showToast("تم إنشاء الحساب")).catch(e=>showToast(e.message)); }
+</script>
+</body>
+</html>
